@@ -4,6 +4,7 @@ module mod_usr
   use mod_hd
   use mod_eos, only: eos
   use mod_fld
+  use mod_physics, only: phys_to_primitive, phys_to_conserved
 
   implicit none
 
@@ -42,6 +43,14 @@ contains
 
     ! Choose coordinate system as 2D Cartesian with three components for vectors
     call set_coordinate_system("Cartesian_2D")
+
+    ! Independent units must be set BEFORE hd_activate, which derives the
+    ! remaining units and the EoS/FLD constants (arad_norm, c_norm, ...).
+    ! params_read converts the wind_list inputs to cgs.
+    call params_read(par_files)
+    unit_length   = R_star      ! cm
+    unit_density  = rho_bound   ! g cm^-3
+    unit_velocity = v_inf       ! cms^-1
 
     ! Initialize units
     usr_set_parameters => initglobaldata_usr
@@ -116,22 +125,7 @@ contains
     !> Initialise CAK tables
     call init_cak_table('Y09800')
 
-    !> read usr par
-    call params_read(par_files)
-
-    ! Choose independent normalization units if using dimensionless variables.
-    unit_length  = R_star
-    unit_numberdensity = rho_bound/((1.d0+4.d0*He_abundance)*const_mp)
-    unit_velocity = v_inf
-
-    !> Remaining units
-    unit_density=(1.d0+4.d0*He_abundance)*const_mp*unit_numberdensity
-    unit_pressure=unit_density*unit_velocity**2
-    unit_temperature=unit_pressure/((2.d0+3.d0*He_abundance)*unit_numberdensity*const_kB)
-    unit_time=unit_length/unit_velocity
-
-    unit_radflux = unit_velocity*unit_pressure
-    unit_opacity = one/(unit_density*unit_length)
+    ! params_read and the units now live in usr_init (before hd_activate)
 
     R_star = R_star/unit_length
     M_star = M_star/unit_density/unit_length**3
@@ -412,7 +406,7 @@ contains
     double precision, intent(inout) :: w(ixI^S,1:nw)
     double precision :: ppsource(ixO^S,1:nw)
 
-    double precision :: k_cak(ixO^S), rad_flux(ixO^S,1:ndim)
+    double precision :: k_cak(ixO^S), rad_flux(ixI^S,1:ndim)
 
     call PseudoPlanarSource(ixI^L,ixO^L,wCT,x,ppsource)
     w(ixO^S,rho_) = w(ixO^S,rho_) + qdt*ppsource(ixO^S,rho_) 
@@ -436,7 +430,7 @@ contains
             + qdt*wCT(ixO^S,mom(1))*L_bound/(4*dpi*x(ixO^S,1)**2)/const_c*k_cak(ixO^S)*unit_velocity
       else
         !> Local flux
-        call fld_get_radflux(wCT, x, ixI^L, ixO^L, rad_flux, 1)
+        call fld_get_radflux(wCT, x, ixI^L, ixO^L, rad_flux, fld_fl)
         w(ixO^S,mom(1)) = w(ixO^S,mom(1)) &
           + qdt*wCT(ixO^S,rho_)*rad_flux(ixO^S,1)/const_c*k_cak(ixO^S)*unit_velocity
         w(ixO^S,e_) = w(ixO^S,e_) &
@@ -456,7 +450,7 @@ contains
     double precision :: mass
 
     double precision :: dt_cak
-    double precision :: k_cak(ixO^S), rad_flux(ixO^S,1:ndim)
+    double precision :: k_cak(ixO^S), rad_flux(ixI^S,1:ndim)
 
     if (read_cak_table) then
       call get_kappa_CAK2(ixI^L,ixO^L,w,x,k_cak)
@@ -470,7 +464,7 @@ contains
       -const_G*mass/radius(ixI^S)**2*(unit_time**2/unit_length))))
     else
       !> Local flux
-      call fld_get_radflux(w, x, ixI^L, ixO^L, rad_flux, 1)
+      call fld_get_radflux(w, x, ixI^L, ixO^L, rad_flux, fld_fl)
       dt_cak = courantpar*minval(dsqrt(dxlevel(1)/abs(rad_flux(ixO^S,1)/const_c*k_cak(ixO^S)*unit_velocity &
       -const_G*mass/radius(ixI^S)**2*(unit_time**2/unit_length))))
     endif
@@ -486,10 +480,11 @@ contains
     double precision, intent(in)  :: w(ixI^S,1:nw), x(ixI^S,1:ndim)
     double precision, intent(out) :: source(ixO^S,1:nw)
 
-    double precision :: rad_flux(ixO^S,1:ndir)
+    double precision :: rad_flux(ixI^S,1:ndim)
     double precision :: pth(ixI^S),v(ixO^S,1:ndim)
     double precision :: radius(ixO^S),  pert(ixO^S)
-    double precision :: edd(ixO^S,1:ndim,1:ndim)
+    double precision :: edd(ixI^S,1:ndim,1:ndim), lambda(ixI^S), fld_R(ixI^S)
+    double precision :: wprim(ixI^S,1:nw)
     integer :: rdir, pdir
 
     source(ixO^S,1:nw) = zero
@@ -519,14 +514,20 @@ contains
     source(ixO^S,e_) = -two*(w(ixO^S,e_)+pth(ixO^S))*v(ixO^S,rdir)/radius(ixO^S)
 
     !> dEr/dt = -2 (E v_r + F_r)/r
-    call fld_get_radflux(w, x, ixI^L, ixO^L, rad_flux, 1)
+    call fld_get_radflux(w, x, ixI^L, ixO^L, rad_flux, fld_fl)
     source(ixO^S,r_e) = source(ixO^S,r_e) - two*rad_flux(ixO^S,rdir)/radius(ixO^S)
 
     ! due to advection
     source(ixO^S,r_e) = source(ixO^S,r_e) - two*w(ixO^S,r_e)*v(ixO^S,rdir)/radius(ixO^S)
 
-    call fld_get_eddington(w, x, ixI^L, ixO^L, edd, nghostcells)
-    source(ixO^S,r_e) = source(ixO^S,r_e) + two*v(ixO^S,rdir)*w(ixO^S,r_e)*edd(ixO^S,1,1)/radius(ixO^S)
+    ! fld_get_eddington expects primitive w and returns lambda, fld_R too
+    wprim(ixI^S,1:nw) = w(ixI^S,1:nw)
+    call phys_to_primitive(ixI^L,ixI^L,wprim,x)
+    call fld_get_eddington(wprim, x, ixI^L, ixO^L, edd, lambda, fld_R, nghostcells, fld_fl)
+    ! transverse radiation work in spherical geometry: -(P_tt+P_pp) v_r/r = -(1-f_rr) E v_r/r
+    ! (same form as the ported WR_1D test)
+    source(ixO^S,r_e) = source(ixO^S,r_e) &
+         -(one-edd(ixO^S,1,1))*v(ixO^S,rdir)*w(ixO^S,r_e)/radius(ixO^S)
 
   end subroutine PseudoPlanarSource
 
@@ -536,17 +537,22 @@ contains
     use mod_fld
     integer, intent(in)          :: ixI^L, ixO^L
     double precision, intent(in) :: w(ixI^S,1:nw), x(ixI^S,1:ndim)
-    double precision, intent(out):: kappa(ixO^S)
+    double precision, intent(out):: kappa(ixI^S)   ! interface in mod_usr_methods uses ixI
     double precision :: OPAL(ixO^S), CAK(ixO^S)
+    double precision :: wcons(ixI^S,1:nw)
+
+    !> mod_fld now passes PRIMITIVE w to this hook; the helpers below expect conserved
+    wcons(ixI^S,1:nw) = w(ixI^S,1:nw)
+    call phys_to_conserved(ixI^L,ixI^L,wcons,x)
 
     !> Get OPAL opacities by reading from table
-    call get_kappa_OPAL(ixI^L,ixO^L,w,x,OPAL)
+    call get_kappa_OPAL(ixI^L,ixO^L,wcons,x,OPAL)
     !> Get CAK opacities from gradient in v_r (This is maybe a weird approximation)
     if(Cak_in_D) then
       if(read_cak_table) then
-        call get_kappa_CAK2(ixI^L,ixO^L,w,x,CAK)
+        call get_kappa_CAK2(ixI^L,ixO^L,wcons,x,CAK)
       else
-        call get_kappa_CAK(ixI^L,ixO^L,w,x,CAK)
+        call get_kappa_CAK(ixI^L,ixO^L,wcons,x,CAK)
       endif
     else
       CAK(ixO^S) = 0.d0
@@ -570,6 +576,9 @@ contains
     integer :: ix^D
     double precision :: Temp(ixI^S)
     double precision :: n, rho0, Temp0
+
+    ! Temp was never set here (left uninitialised): compute it from the EoS
+    call eos%get_temperature_from_etot(w,x,ixI^L,ixO^L,Temp)
 
     {do ix^D=ixOmin^D,ixOmax^D\ }
         rho0 = w(ix^D,rho_)*unit_density
@@ -740,7 +749,7 @@ contains
     integer          :: np_mdot, nc
     double precision :: ratio, sf_mdot, dx_l1
 
-    double precision :: radflux(ixM^T,ndim)
+    double precision :: radflux(ixG^T,ndim)
 
     double precision, allocatable :: rp_mdot(:), p_mdot(:)
     double precision, allocatable :: rp_lum(:),p_lum(:)
@@ -827,7 +836,7 @@ contains
         call mpistop("collapse_to_1D doesnt work, reduce amr")
 
       !> Calculate radflux in block for luminosity
-      call fld_get_radflux(block%w, block%x, ixG^LL, ixM^LL, radflux, 1)
+      call fld_get_radflux(block%w, block%x, ixG^LL, ixM^LL, radflux, fld_fl)
 
       !> For all cells in the current block, average velocity over lateral direction.
       !> Take into account possible amr
@@ -1015,23 +1024,27 @@ contains
     double precision :: g_grav(ixI^S)
     double precision :: Tgas(ixI^S)
     double precision :: Trad(ixI^S)
-    double precision :: kappa(ixO^S)
+    double precision :: kappa(ixI^S)
     double precision :: OPAL(ixO^S)
     double precision :: CAK(ixO^S)
     double precision :: CAK2(ixO^S)
     double precision :: vel(ixI^S)
     double precision :: gradv(ixI^S)
-    double precision :: rad_flux(ixO^S,1:ndim)
+    double precision :: rad_flux(ixI^S,1:ndim)
     double precision :: Lum(ixO^S)
     double precision :: pp_rf(ixO^S)
-    double precision :: lambda(ixO^S)
-    double precision :: fld_R(ixO^S)
+    double precision :: lambda(ixI^S)
+    double precision :: fld_R(ixI^S)
     double precision :: gradOE(ixI^S)
+    double precision :: wprim(ixI^S,1:nw)
 
     radius(ixO^S) = x(ixO^S,1)*unit_length
     mass = M_star*(unit_density*unit_length**3.d0)
-    call fld_get_opacity(w, x, ixI^L, ixO^L, kappa)
-    call fld_get_radflux(w, x, ixI^L, ixO^L, rad_flux, 1)
+    ! the opacity accessor now works on primitive variables
+    wprim(ixI^S,1:nw) = w(ixI^S,1:nw)
+    call phys_to_primitive(ixI^L,ixI^L,wprim,x)
+    call fld_get_opacity_prim(wprim, x, ixI^L, ixO^L, kappa, fld_fl)
+    call fld_get_radflux(w, x, ixI^L, ixO^L, rad_flux, fld_fl)
     call eos%get_temperature_from_etot(w, x, ixI^L, ixO^L, Tgas)
     call hd_get_trad(w, x, ixI^L, ixO^L, Trad)
     call get_kappa_OPAL(ixI^L,ixO^L,w,x,OPAL)
