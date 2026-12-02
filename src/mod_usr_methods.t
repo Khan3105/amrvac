@@ -115,20 +115,20 @@ module mod_usr_methods
   procedure(set_adiab), pointer :: usr_set_adiab => null()
   procedure(set_adiab), pointer :: usr_set_gamma => null()
 
-  !> Optionally provide local UAWSoM closure coefficients.  The returned
+  !> Optionally provide local whiski closure coefficients.  The returned
   !> thread radius and Alfven correlation length are in code length units.
-  procedure(uawsom_coefficients), pointer :: usr_uawsom_coefficients => null()
+  procedure(whiski_coefficients), pointer :: usr_whiski_coefficients => null()
 
   abstract interface
 
-    subroutine uawsom_coefficients(w,x,ixI^L,ixO^L,primitive,zeta,thread_radius,lperp_alfven)
+    subroutine whiski_coefficients(w,x,ixI^L,ixO^L,primitive,zeta,thread_radius,lperp_alfven)
       use mod_global_parameters
       integer, intent(in)          :: ixI^L, ixO^L
       double precision, intent(in) :: w(ixI^S,1:nw), x(ixI^S,1:ndim)
       logical, intent(in)          :: primitive
       double precision, intent(out):: zeta(ixI^S), thread_radius(ixI^S)
       double precision, intent(out):: lperp_alfven(ixI^S)
-    end subroutine uawsom_coefficients
+    end subroutine whiski_coefficients
 
     subroutine p_no_args()
     end subroutine p_no_args
@@ -332,12 +332,12 @@ module mod_usr_methods
       double precision, intent(out)   :: adiab(ixI^S)
     end subroutine set_adiab
 
-    !> Set the "eta" array for resistive MHD based on w or the
+    !> Set the "eta" array for resistive MHD based on wprim or the
     !> "current" variable which has components between idirmin and 3.
-    subroutine special_resistivity(w,ixI^L,ixO^L,idirmin,x,current,eta)
+    subroutine special_resistivity(wprim,ixI^L,ixO^L,idirmin,x,current,eta)
       use mod_global_parameters
       integer, intent(in)          :: ixI^L, ixO^L, idirmin
-      double precision, intent(in) :: w(ixI^S,nw), x(ixI^S,1:ndim)
+      double precision, intent(in) :: wprim(ixI^S,nw), x(ixI^S,1:ndim)
       double precision, intent(in) :: current(ixI^S,7-2*ndir:3)
       double precision, intent(out) :: eta(ixI^S)
     end subroutine special_resistivity

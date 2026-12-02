@@ -26,6 +26,7 @@ module mod_mhd_eos
     use mod_eos_container
     use mod_mhd_phys
     use mod_radiative_cooling, only: build_Y_mod_table, rc_T_Ymod_max_K
+    use mod_thermal_conduction, only: tc_set_saturation
 
     use mod_comm_lib, only: mpistop
 
@@ -277,7 +278,26 @@ contains
         end if
 
         if (allocated(tc_fl)) then
-            call eos_bind_tc(tc_fl)
+            tc_fl%get_temperature_from_conserved => eos%get_temperature_from_etot
+            if (eos%eos_type == 'LTE' .and. eos%ionE) then
+                ! the fast bilinear T lookup of the STS substeps
+                tc_fl%get_temperature_from_eint => get_temperature_from_eint_fast_LTE
+            else
+                tc_fl%get_temperature_from_eint => eos%get_temperature_from_eint
+                tc_fl%frozen_ion = .false.
+            end if
+            tc_fl%get_rho           => eos%get_rho
+            tc_fl%get_ne_nH         => eos%get_ne_nH
+            tc_fl%get_var_Rfactor   => eos%get_Rfactor
+            tc_fl%inv_gamma_minus_1 =  eos%inv_gamma_minus_1
+            tc_fl%nH2rhoFactor      =  eos%nH2rhoFactor
+            tc_fl%log_T_floor       =  eos_get_log_T_floor()
+            tc_fl%eint_from_T       => eint_nH_from_T
+            tc_fl%neOnH_FI          =  eos%neOnH_FI
+            tc_fl%n_per_nH_FI       =  eos%n_per_nH_FI
+            tc_fl%mass_per_nH       =  eos%mass_per_nH
+            tc_fl%eos_lte           =  (eos%eos_type == 'LTE')
+            call tc_set_saturation(tc_fl,.true.)
             ! Equilibrium-specific pointers
             if(has_equi_rho_and_p .and. mhd_equi_thermal) then
                 tc_fl%subtract_equi = .true.
@@ -295,7 +315,7 @@ contains
             rc_fl%get_Te           => eos%get_Te
             rc_fl%get_ne_nH        => eos%get_ne_nH
             nullify(rc_fl%get_rho2_factor)
-            if(mhd_uawsom) rc_fl%get_rho2_factor => mhd_uawsom_rho2_factor
+            if(mhd_whiski) rc_fl%get_rho2_factor => mhd_whiski_rho2_factor
             rc_fl%ionE              =  eos%ionE
             rc_fl%method_analytic   =  (eos%method_id == EOS_ANALYTIC)
             rc_fl%inv_gamma_minus_1 =  eos%inv_gamma_minus_1
@@ -378,7 +398,7 @@ contains
             w(ix^D,e_)=w(ix^D,p_)*eos%inv_gamma_minus_1&
                       +half*((^C&w(ix^D,m^C_)**2+)*w(ix^D,rho_)&
                       +(^C&w(ix^D,b^C_)**2+))
-            if(mhd_uawsom) w(ix^D,e_)=w(ix^D,e_)+&
+            if(mhd_whiski) w(ix^D,e_)=w(ix^D,e_)+&
                  w(ix^D,wAplus_)+w(ix^D,wAminus_)+w(ix^D,wkplus_)+w(ix^D,wkminus_)
             ! Convert velocity to momentum
             ^C&w(ix^D,m^C_)=w(ix^D,rho_)*w(ix^D,m^C_)\
@@ -578,7 +598,7 @@ contains
             w(ix^D,p_)=eos%gamma_minus_1*(w(ix^D,e_)&
                       -half*(w(ix^D,rho_)*(^C&w(ix^D,m^C_)**2+)&
                         +(^C&w(ix^D,b^C_)**2+))&
-                      -mhd_uawsom_wave_energy_cell(w(ix^D,:)))
+                      -mhd_whiski_wave_energy_cell(w(ix^D,:)))
         {end do\}
 
     end subroutine mhd_to_primitive_origin
@@ -805,7 +825,7 @@ contains
         call mhd_p_to_eint(ixI^L,ixO^L,w,x)
         {do ix^DB=ixOmin^DB,ixOmax^DB\}
             w(ix^D,e_) = w(ix^D,e_) + half*((^C&w(ix^D,m^C_)**2+)*w(ix^D,rho_) + (^C&w(ix^D,b^C_)**2+))
-            if(mhd_uawsom) w(ix^D,e_)=w(ix^D,e_)+&
+            if(mhd_whiski) w(ix^D,e_)=w(ix^D,e_)+&
                  w(ix^D,wAplus_)+w(ix^D,wAminus_)+w(ix^D,wkplus_)+w(ix^D,wkminus_)
         {end do\}
 
@@ -1234,7 +1254,7 @@ contains
                      +(^C&w(ix^D,b^C_)**2+)))+block%equi_vars(ix^D,equi_pe0_,0)
             else
                 pth(ix^D)=eos%gamma_minus_1*(w(ix^D,e_)-half*((^C&w(ix^D,m^C_)**2+)/w(ix^D,rho_)&
-                     +(^C&w(ix^D,b^C_)**2+))-mhd_uawsom_wave_energy_cell(w(ix^D,:)))
+                     +(^C&w(ix^D,b^C_)**2+))-mhd_whiski_wave_energy_cell(w(ix^D,:)))
             end if
             if(fix_small_values.and.pth(ix^D)<small_pressure) pth(ix^D)=small_pressure
         {end do\}
