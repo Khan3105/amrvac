@@ -1,76 +1,60 @@
+!> Linear RHD wave (Moens et al. 2022, Sect. 4.5), ported to the amrvac3.3 branch
+!> (mod_hd + hd_radiation_fld, EoS via eos%, units set before hd_activate).
+!> 1D: wave along x, driven where x < lambda
+!> 2D: wave along the diagonal, driven where x + y < lambda (diagonal-copy boundaries)
 module mod_usr
 
-  ! Include a physics module
   use mod_hd
   use mod_eos, only: eos
   use mod_fld
 
   implicit none
 
-  ! input variables with units
-  double precision :: rho0,eg0
-  ! input variables that are dimensionless
-  double precision :: rho_kappa_lambda,A_rho
+  ! input (cgs, from &wave_list)
+  double precision :: rho0, eg0, tau_wave, ampl, kappa0
 
-  ! derived vars
-  double precision :: omega,wavenumber,csound_norm,wvlength
-  double precision :: A_v, A_p
-  double precision :: p0,rho0_norm,eg0_norm,Er0_norm,p0_norm,T0_norm
+  ! derived, cgs
+  double precision :: p0_cgs, a0_cgs, ca_cgs, wvl_cgs
 
-  ! Storing additional var in the dat file
-  integer :: Tgas_,Trad_,pres_,vel_,amr_
-
+  ! derived, code units
+  double precision :: rho0_n, p0_n, eg0_n, T0_n, Er0_n
+  double precision :: omega, wavenumber
+  double precision :: A_rho, A_v, A_p, A_e
 
 contains
 
-  !> This routine should set user methods, and activate the physics module
   subroutine usr_init()
 
-    ! Note how we here must set three values that in turn define M-L-T
-    unit_density       = 3.216d-9     ! g cm^-3
-    unit_length        = 7.7736318d11 ! cm
-    unit_velocity      = 2.32d6       ! cm/s
-
-    call usr_params_read(par_files)
-
-    ! computing parameters and setting Boundary conditions for MG solver
-    usr_set_parameters => set_params_and_mg_boundary_conds
-
-    ! A routine for initial conditions is always required
-    usr_init_one_grid => initial_conditions
-
-   ! to add selected variables to the .dat file
-    usr_modify_output => set_output_vars
-
-    ! Drive the wave using an internal boundary
-    usr_internal_bc => Initialize_Wave
-
-    ! Choose coordinate system as n-D Cartesian
     {^IFONED call set_coordinate_system("Cartesian_1D")}
     {^IFTWOD call set_coordinate_system("Cartesian_2D")}
     {^IFTHREED call set_coordinate_system("Cartesian_3D")}
 
-    ! Active the physics module
-    call hd_activate()
+    ! Independent units must be set BEFORE hd_activate, which derives
+    ! unit_pressure, unit_temperature, arad_norm, c_norm, ... from them.
+    call params_read(par_files)
+    unit_density  = rho0       ! -> rho0 = 1 in code units
+    unit_velocity = a0_cgs     ! isothermal sound speed -> p0 = 1 in code units
+    unit_length   = wvl_cgs    ! one wavelength -> x in units of lambda
 
-    ! to add selected variables to the .dat file
-    Tgas_ = var_set_extravar("Tgas", "Tgas")
-    Trad_ = var_set_extravar("Trad", "Trad")
-    pres_ = var_set_extravar("pres", "pres")
-    vel_ = var_set_extravar("vel", "vel")
-    amr_ = var_set_extravar("level", "level")
+    usr_set_parameters => initglobaldata_usr
+    usr_init_one_grid  => initial_conditions
+    usr_internal_bc    => Initialize_Wave
+    {^IFTWOD usr_special_bc => diagonal_bc}
+
+    call hd_activate()
 
   end subroutine usr_init
 
 
-  !> Read parameters from a file
-  subroutine usr_params_read(files)
+  !> Read &wave_list (cgs) and derive the cgs quantities needed for the units
+  subroutine params_read(files)
     use mod_global_parameters, only: unitpar
     character(len=*), intent(in) :: files(:)
-    integer                      :: n
+    integer :: n
 
-    namelist /wave_list/ rho0, eg0, rho_kappa_lambda, A_rho
+    namelist /wave_list/ rho0, eg0, tau_wave, ampl, kappa0
 
+    kappa0 = 0.4d0
     do n = 1, size(files)
        open(unitpar, file=trim(files(n)), status="old")
        rewind(unitpar)
@@ -78,94 +62,73 @@ contains
 113    close(unitpar)
     end do
 
-    p0 = eg0*(eos%gamma - one)
-    if(mype==0)then
-    print *,'============================================'
-    write(*,*) 'INPUT GIVEN IN cgs units is'
-    write(*,*) 'input density, gas energy density=',rho0,eg0
-    write(*,*) 'derived gas pressure is =',p0
-    write(*,*) 'input dimensionless amplitude for density is   =',A_rho
-    write(*,*) 'input dimensionless parameter for wavelength   =',rho_kappa_lambda
-    print *,'============================================'
-    endif
+    ! eos%gamma is not set yet at this point, so read gamma from the same value
+    ! you put in &eos_list (5/3 here); checked against eos%gamma later.
+    p0_cgs  = eg0*(5.d0/3.d0 - 1.d0)
+    a0_cgs  = dsqrt(p0_cgs/rho0)                 ! isothermal sound speed
+    ca_cgs  = dsqrt(5.d0/3.d0*p0_cgs/rho0)       ! adiabatic sound speed
+    wvl_cgs = tau_wave/(rho0*kappa0)             ! tau_wave across one wavelength
 
-  end subroutine usr_params_read
+  end subroutine params_read
 
-  subroutine set_params_and_mg_boundary_conds()
+
+  !> Called after hd_activate: all units and EoS constants are known now
+  subroutine initglobaldata_usr
     use mod_global_parameters
-    use mod_fld
 
-    ! here we normalize all input values and compute the equilibrium parameters
-    rho0_norm  = rho0/unit_density
-    p0_norm   = p0/unit_pressure
-    eg0_norm = eg0/unit_pressure
-    T0_norm   = p0_norm/(rho0_norm*RR)
-    Er0_norm = arad_norm*T0_norm**4.d0
-    
-    csound_norm=dsqrt(eos%gamma*p0/rho0)/unit_velocity
+    if (abs(eos%gamma - 5.d0/3.d0) > 1.d-6) &
+         call mpistop('mod_usr assumes gamma = 5/3 in params_read: update both')
+    if (abs(fld_kappa0 - kappa0) > 1.d-12*kappa0) &
+         call mpistop('kappa0 in &wave_list must equal fld_kappa0 in &fld_list')
 
-    if(mype==0)then
-    write(*,*) 'derived dimensionless rad/gas energy ratio =',Er0_norm/eg0_norm
-    write(*,*) 'derived ratio r=E/(4gamma e) =',Er0_norm/(4.d0*eos%gamma*eg0_norm)
-    write(*,*) 'derived Boltzmann ratio Bo=4 gamma cs e/(cE) =',4.0d0*eos%gamma*csound_norm*eg0_norm/(c_norm*Er0_norm)
+    ! background in code units, gas and radiation in equilibrium
+    rho0_n = rho0/unit_density
+    p0_n   = p0_cgs/unit_pressure
+    eg0_n  = eg0/unit_pressure
+    T0_n   = p0_n/(rho0_n*RR)
+    Er0_n  = arad_norm*T0_n**4
+
+    ! wave: lambda = 1, phase speed = isothermal sound speed (= 1 in code units)
+    wavenumber = 2.d0*dpi
+    omega      = 2.d0*dpi*(a0_cgs/unit_velocity)
+
+    A_rho = ampl*rho0_n
+    A_v   = omega/(wavenumber*rho0_n)*A_rho
+    A_p   = omega**2/wavenumber**2*A_rho
+    A_e   = p0_n/(rho0_n*(eos%gamma - 1.d0))*A_rho
+
+    if (mype == 0) then
+      print*, '==== RHD wave ======================================'
+      print*, 'unit_length (cm)   ', unit_length
+      print*, 'unit_density       ', unit_density
+      print*, 'unit_pressure      ', unit_pressure
+      print*, 'unit_temperature   ', unit_temperature
+      print*, 'unit_time          ', unit_time
+      print*, 'T0 (K)             ', T0_n*unit_temperature
+      print*, 'E0 (cgs)           ', Er0_n*unit_pressure, '  (paper: 17340)'
+      print*, 'r  = E/(4 gamma e) ', Er0_n/(4.d0*eos%gamma*eg0_n)
+      print*, 'Bo = 4 gamma ca e/(cE)', 4.d0*eos%gamma*ca_cgs*eg0/(const_c*Er0_n*unit_pressure)
+      print*, 'omega, k (code)    ', omega, wavenumber
+      print*, 'A_rho, A_v, A_e    ', A_rho, A_v, A_e
+      print*, '===================================================='
     endif
 
-    ! here we compute the wave-related parameters
-    ! all computed things here are dimensionless
-    select case(trim(fld_opacity_law))
-      case('const_norm')
-         wvlength=rho_kappa_lambda/(rho0_norm*fld_kappa0)
-      case('const')
-          wvlength=rho_kappa_lambda/(rho0*fld_kappa0*unit_length)
-      case default
-         call mpistop("unknown opacity law")
-    end select
-    wavenumber=2.0d0*dpi/wvlength
-    omega=wavenumber*csound_norm
-    A_v   = A_rho*omega/wavenumber
-    A_p   = eos%gamma*p0_norm*A_rho
+  end subroutine initglobaldata_usr
 
-    if(mype==0)then
-    print *,'wavelength in physical units is=',wvlength*unit_length
-    write(*,*) 'derived dimensionless wavelength for wave =',wvlength
-    write(*,*) 'derived dimensionless omega and k for wave =',omega,wavenumber
-    write(*,*) 'check on input and derivation based on ',rho_kappa_lambda,rho0,unit_density,fld_kappa0
-    write(*,*) 'dispersion relation asks for omega=',omega,' to equal k= ',wavenumber,' times cs0=',csound_norm
-    write(*,*) 'and sets amplitude perturbations A_rho-v-p=',A_rho,A_v,A_p
-    endif
 
-  end subroutine set_params_and_mg_boundary_conds
-
-  !> A routine for specifying initial conditions
   subroutine initial_conditions(ixI^L, ixO^L, w, x)
     use mod_global_parameters
-
     integer, intent(in)             :: ixI^L, ixO^L
     double precision, intent(in)    :: x(ixI^S,1:ndim)
     double precision, intent(inout) :: w(ixI^S,1:nw)
 
-    logical, save:: first=.true.
-
-    ! Set initial uniform values 
-    w(ixI^S, rho_)  = rho0_norm
-    w(ixI^S, mom(:))= 0.d0
-    w(ixI^S, e_)    = eg0_norm
-    w(ixI^S, r_e)   = Er0_norm
-
-  if(mype==0.and.first)then
-    print *,'===IN INITIAL CONDITIONS========================================='
-    write(*,*) 'converted to normalized values'
-    write(*,*) 'normalized density, pressure, energy density gas-rad =',rho0_norm,p0_norm,eg0_norm,Er0_norm
-    print *,'===========================================-====================='
-    print *,'========GLOBAL values==========='
-    print *,'rho0=',rho0
-    print *,'p0=',p0
-    print *,'eg0=',eg0
-    print *,'========GLOBAL values==========='
-    first=.false.
-  endif
+    w(ixI^S, rho_)   = rho0_n
+    w(ixI^S, mom(:)) = 0.d0
+    w(ixI^S, e_)     = eg0_n
+    w(ixI^S, r_e)    = Er0_n
 
   end subroutine initial_conditions
+
 
   subroutine Initialize_Wave(level,qt,qdt,ixI^L,ixO^L,w,x)
     use mod_global_parameters
@@ -174,43 +137,84 @@ contains
     double precision, intent(inout) :: w(ixI^S,1:nw)
     double precision, intent(in)    :: x(ixI^S,1:ndim)
 
-    double precision :: vel(ixI^S),pres(ixI^S)
+    double precision :: press(ixI^S), phase(ixI^S), xdrive(ixI^S)
 
-    where (x(ixI^S,1) .lt. wvlength)
-      vel(ixI^S)       = A_v*dsin(wavenumber*x(ixI^S,1)-omega*qt)
-      pres(ixI^S)      = p0_norm+A_p*dsin(wavenumber*x(ixI^S,1)-omega*qt)
-      w(ixI^S, rho_)   = rho0_norm + A_rho*dsin(wavenumber*x(ixI^S,1)-omega*qt)
+    ! use qt (time of the current stage), not global_time: with a two-stage
+    ! scheme global_time stays at the start of the step
+    {^IFONED
+    xdrive(ixI^S) = x(ixI^S,1)
+    phase(ixI^S)  = wavenumber*x(ixI^S,1) - omega*qt
+    }
+    {^IFTWOD
+    xdrive(ixI^S) = x(ixI^S,1) + x(ixI^S,2)
+    phase(ixI^S)  = wavenumber*(x(ixI^S,1) + x(ixI^S,2))/dsqrt(2.d0) - omega*qt
+    }
+    {^IFTHREED
+    xdrive(ixI^S) = x(ixI^S,1)
+    phase(ixI^S)  = wavenumber*x(ixI^S,1) - omega*qt
+    }
+
+    where (xdrive(ixI^S) .lt. one)
+      w(ixI^S, rho_) = rho0_n + A_rho*dsin(phase(ixI^S))
+      {^IFONED
+      w(ixI^S, mom(1)) = w(ixI^S, rho_)*A_v*dsin(phase(ixI^S))
+      }
       {^IFTWOD
-      w(ixI^S, mom(2)) = 0.d0
+      w(ixI^S, mom(1)) = w(ixI^S, rho_)*A_v*dsin(phase(ixI^S))/dsqrt(2.d0)
+      w(ixI^S, mom(2)) = w(ixI^S, mom(1))
       }
       {^IFTHREED
-      w(ixI^S, mom(3)) = 0.d0
+      w(ixI^S, mom(1)) = w(ixI^S, rho_)*A_v*dsin(phase(ixI^S))
+      w(ixI^S, mom(2)) = zero
+      w(ixI^S, mom(3)) = zero
       }
-      w(ixI^S, mom(1)) = w(ixI^S,rho_)*vel(ixI^S)
-      w(ixI^S, e_)     = pres(ixI^S)/(eos%gamma-1.0d0)+half*w(ixI^S,rho_)*vel(ixI^S)**2
-      w(ixI^S, r_e)    = arad_norm*(pres(ixI^S)/(w(ixI^S,rho_)*RR))**4
+      w(ixI^S, e_)   = eg0_n + A_e*dsin(phase(ixI^S))
+
+      press(ixI^S)   = p0_n + A_p*dsin(phase(ixI^S))
+      w(ixI^S, r_e)  = arad_norm*(press(ixI^S)/(w(ixI^S, rho_)*RR))**4
     endwhere
 
   end subroutine Initialize_Wave
 
-  subroutine set_output_vars(ixI^L,ixO^L,qt,w,x)
+  {^IFTWOD
+  !> Diagonal-copy boundaries (Moens+22, Sect. 4.5); requires dx = dy
+  subroutine diagonal_bc(qdt,qt,ixI^L,ixO^L,iB,w,x)
     use mod_global_parameters
-    integer, intent(in)             :: ixI^L,ixO^L
-    double precision, intent(in)    :: qt,x(ixI^S,1:ndim)
+    integer, intent(in)             :: ixI^L, ixO^L, iB
+    double precision, intent(in)    :: qdt, qt, x(ixI^S,1:ndim)
     double precision, intent(inout) :: w(ixI^S,1:nw)
+    integer :: i1, i2
 
-    double precision :: Trad(ixI^S),Tgas(ixI^S),pth(ixI^S)
+    select case (iB)
+    case (1)   ! left: bottom-right neighbour
+      do i1 = ixOmax1, ixOmin1, -1
+        do i2 = ixOmin2, ixOmax2
+          w(i1,i2,:) = w(i1+1, max(i2-1,ixImin2), :)
+        end do
+      end do
+    case (2)   ! right: top-left neighbour
+      do i1 = ixOmin1, ixOmax1
+        do i2 = ixOmin2, ixOmax2
+          w(i1,i2,:) = w(i1-1, min(i2+1,ixImax2), :)
+        end do
+      end do
+    case (3)   ! bottom: top-left neighbour
+      do i2 = ixOmax2, ixOmin2, -1
+        do i1 = ixOmin1, ixOmax1
+          w(i1,i2,:) = w(max(i1-1,ixImin1), i2+1, :)
+        end do
+      end do
+    case (4)   ! top: bottom-right neighbour
+      do i2 = ixOmin2, ixOmax2
+        do i1 = ixOmin1, ixOmax1
+          w(i1,i2,:) = w(min(i1+1,ixImax1), i2-1, :)
+        end do
+      end do
+    case default
+      call mpistop('diagonal_bc: unexpected boundary')
+    end select
 
-    call eos%get_thermal_pressure(w,x,ixI^L,ixO^L,pth)
-    call hd_get_trad(w,x,ixI^L,ixO^L,Trad)
-    call eos%get_temperature_from_etot(w,x,ixI^L,ixO^L,Tgas)
-    w(ixO^S,Tgas_)=Tgas(ixO^S)
-    w(ixO^S,Trad_)=Trad(ixO^S)
-    w(ixO^S,pres_)=pth(ixO^S)
-    w(ixO^S,vel_)=w(ixO^S,mom(1))/w(ixO^S,rho_)
-    ! output the AMR level (assuming uniform grid blocks)
-    w(ixO^S,amr_)=dlog(((xprobmax1-xprobmin1)/domain_nx1)/dxlevel(1))/dlog(2.0d0)+1.0d0
-
-  end subroutine set_output_vars
+  end subroutine diagonal_bc
+  }
 
 end module mod_usr

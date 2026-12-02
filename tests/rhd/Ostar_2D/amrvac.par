@@ -19,8 +19,8 @@
    ditsave_custom = 50
 
  &stoplist
-   !time_max = 2000.d0
-   it_max = 2000
+   time_max = 20.d0
+   ! it_max = 2000
    dtmin = 1.0d-9
 /
 
@@ -66,20 +66,24 @@
  /
 
  &hd_list
-  He_abundance = 0.1d0
   hd_gravity = .true.
   hd_energy = .true.
-  hd_gamma = 1.6667d0
   hd_radiation_fld = .true.
+/
+
+ &eos_list
+  He_abundance = 0.1d0
+  gamma = 1.6667d0
 /
 
  &fld_list
   fld_Radforce_split = .false.
   fld_opacity_law = 'special'
+  fld_kappa0 = 0.34d0
   fld_fluxlimiter = 'Pomraning'
   fld_interaction_method = 'Halley'
   fld_diff_tol = 1.d-5
-  fld_bisect_tol = 1.d-13
+  fld_bisect_tol = 1.d-12
  /
 
   &wind_list
