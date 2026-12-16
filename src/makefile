@@ -98,6 +98,7 @@ mod_ard_phys.o: mod_usr_methods.mod
 mod_ard_phys.o: mod_variables.mod
 mod_b0.o: mod_geometry.mod
 mod_b0.o: mod_global_parameters.mod
+mod_b0.o: mod_physics.mod
 mod_b0.o: mod_usr_methods.mod
 mod_bc_data.o: mod_comm_lib.mod
 mod_bc_data.o: mod_global_parameters.mod
@@ -428,6 +429,7 @@ mod_hd_phys.o: mod_timing.mod
 mod_hd_phys.o: mod_usr_methods.mod
 mod_hd_phys.o: mod_variables.mod
 mod_hd_phys.o: mod_viscosity.mod
+mod_hd_roe.o: mod_comm_lib.mod
 mod_hd_roe.o: mod_eos.mod
 mod_hd_roe.o: mod_global_parameters.mod
 mod_hd_roe.o: mod_hd_phys.mod
@@ -844,6 +846,7 @@ mod_trace_field.o: mod_usr_methods.mod
 mod_tvd.o: mod_comm_lib.mod
 mod_tvd.o: mod_global_parameters.mod
 mod_tvd.o: mod_limiter.mod
+mod_tvd.o: mod_physics.mod
 mod_tvd.o: mod_physics_roe.mod
 mod_twofl.o: mod_amrvac.mod
 mod_twofl.o: mod_functions_bfield.mod

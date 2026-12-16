@@ -147,6 +147,8 @@ contains
     double precision, dimension(ixI^S,1:number_species) :: cmaxC
     double precision, dimension(ixI^S,1:number_species) :: cminC
     double precision, dimension(ixI^S) :: Hspeed
+    !> flux differences per direction, added to wnew together (see below)
+    double precision :: dwflux(ixI^S,1:nw,1:ndim), dwsum(ixI^S)
     double precision, dimension(ixO^S) :: inv_volume
     double precision, dimension(1:ndim) :: dxinv
     integer :: idims, iw, ix^D, hx^D, ix^L, hxO^L, ixC^L, ixCR^L, kxC^L, kxR^L, ii
@@ -333,34 +335,40 @@ contains
         do idims= idims^LIM
           hx^D=kr(idims,^D)\
           hxOmin^D=ixOmin^D-hx^D\
+          dwflux(ixO^S,1:nwflux,idims)=zero
           do iw=iwstart,nwflux
            {do ix^DB=hxOmin^DB,ixOmax^DB\}
               fC(ix^D,iw,idims)=block%dt(ix^D)*dxinv(idims)*fC(ix^D,iw,idims)
            {end do\}
            {do ix^DB=ixOmin^DB,ixOmax^DB\}
-              wnew(ix^D,iw)=wnew(ix^D,iw)+fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims)
+              dwflux(ix^D,iw,idims)=fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims)
            {end do\}
           end do
           ! For the MUSCL scheme apply the characteristic based limiter
-          if(method==fs_tvdmu) &
-             call tvdlimit2(method,qdt,ixI^L,ixC^L,ixO^L,idims,wLC,wRC,wnew,x,fC,dxs)
+          if(method==fs_tvdmu) then
+             call tvdmu_reconstruct(idims)
+             call tvdlimit2(method,qdt,ixI^L,ixC^L,ixO^L,idims,wLC,wRC,dwflux(ixI^S,1:nw,idims),x,fC,dxs)
+          end if
         end do
       else
         dxinv(1:ndim)=-qdt/dxs(1:ndim)
         do idims= idims^LIM
           hx^D=kr(idims,^D)\
           hxOmin^D=ixOmin^D-hx^D\
+          dwflux(ixO^S,1:nwflux,idims)=zero
           do iw=iwstart,nwflux
            {do ix^DB=hxOmin^DB,ixOmax^DB\}
               fC(ix^D,iw,idims)=dxinv(idims)*fC(ix^D,iw,idims)
            {end do\}
            {do ix^DB=ixOmin^DB,ixOmax^DB\}
-              wnew(ix^D,iw)=wnew(ix^D,iw)+fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims)
+              dwflux(ix^D,iw,idims)=fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims)
            {end do\}
           end do
           ! For the MUSCL scheme apply the characteristic based limiter
-          if(method==fs_tvdmu) &
-             call tvdlimit2(method,qdt,ixI^L,ixC^L,ixO^L,idims,wLC,wRC,wnew,x,fC,dxs)
+          if(method==fs_tvdmu) then
+             call tvdmu_reconstruct(idims)
+             call tvdlimit2(method,qdt,ixI^L,ixC^L,ixO^L,idims,wLC,wRC,dwflux(ixI^S,1:nw,idims),x,fC,dxs)
+          end if
           if(need_hd_mom_flux) then 
            {do ix^DB=hxOmin^DB,ixOmax^DB\}
              ^C&fC(ix^D,iw_mom(^C),idims)=dxinv(idims)*fC_mom(ix^D,^C,idims)\
@@ -374,30 +382,39 @@ contains
         do idims= idims^LIM
           hx^D=kr(idims,^D)\
           hxOmin^D=ixOmin^D-hx^D\
+          dwflux(ixO^S,1:nwflux,idims)=zero
           do iw=iwstart,nwflux
            {do ix^DB=hxOmin^DB,ixOmax^DB\}
               fC(ix^D,iw,idims)=-block%dt(ix^D)*dtfactor*fC(ix^D,iw,idims)*block%surfaceC(ix^D,idims)
            {end do\}
            {do ix^DB=ixOmin^DB,ixOmax^DB\}
-              wnew(ix^D,iw)=wnew(ix^D,iw)+(fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims))*inv_volume(ix^D)
+              dwflux(ix^D,iw,idims)=(fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims))*inv_volume(ix^D)
            {end do\}
           end do
           ! For the MUSCL scheme apply the characteristic based limiter
-          if (method==fs_tvdmu) &
-               call tvdlimit2(method,qdt,ixI^L,ixC^L,ixO^L,idims,wLC,wRC,wnew,x,fC,dxs)
+          if (method==fs_tvdmu) then
+             call tvdmu_reconstruct(idims)
+             call tvdlimit2(method,qdt,ixI^L,ixC^L,ixO^L,idims,wLC,wRC,dwflux(ixI^S,1:nw,idims),x,fC,dxs)
+          end if
         end do
       else
         do idims= idims^LIM
           hx^D=kr(idims,^D)\
           hxOmin^D=ixOmin^D-hx^D\
+          dwflux(ixO^S,1:nwflux,idims)=zero
           do iw=iwstart,nwflux
            {do ix^DB=hxOmin^DB,ixOmax^DB\}
              fC(ix^D,iw,idims)=-qdt*fC(ix^D,iw,idims)*block%surfaceC(ix^D,idims)
            {end do\}
            {do ix^DB=ixOmin^DB,ixOmax^DB\}
-              wnew(ix^D,iw)=wnew(ix^D,iw)+(fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims))*inv_volume(ix^D)
+              dwflux(ix^D,iw,idims)=(fC(ix^D,iw,idims)-fC(ix^D-hx^D,iw,idims))*inv_volume(ix^D)
            {end do\}
           end do
+          ! For the MUSCL scheme apply the characteristic based limiter
+          if (method==fs_tvdmu) then
+             call tvdmu_reconstruct(idims)
+             call tvdlimit2(method,qdt,ixI^L,ixC^L,ixO^L,idims,wLC,wRC,dwflux(ixI^S,1:nw,idims),x,fC,dxs)
+          end if
           if(need_hd_mom_flux) then 
            {do ix^DB=hxOmin^DB,ixOmax^DB\}
              ^C&fC(ix^D,iw_mom(^C),idims)=-qdt*fC_mom(ix^D,^C,idims)*block%surfaceC(ix^D,idims)\
@@ -406,6 +423,19 @@ contains
         end do
       end if
     end if
+
+    ! Add the flux differences of all directions at once, summed in the fixed order idimsmin..idimsmax.
+    ! Adding them to wnew one direction at a time made the result depend on the order of the directions
+    ! ((w+a)+b differs from (w+b)+a in the last bit), which broke an exact x<->y symmetry at round-off level;
+    ! low-dissipation limiters (weno5, wenoz5) amplify that to O(1) (Liska-Wendroff implosion, Dec 2026).
+    ! In 2D the sum a+b is commutative, so a diagonally symmetric state stays symmetric to the last bit.
+    do iw=1,nwflux
+      dwsum(ixO^S)=dwflux(ixO^S,iw,idimsmin)
+      do idims=idimsmin+1,idimsmax
+        dwsum(ixO^S)=dwsum(ixO^S)+dwflux(ixO^S,iw,idims)
+      end do
+      wnew(ixO^S,iw)=wnew(ixO^S,iw)+dwsum(ixO^S)
+    end do
 
     if (.not.slab.and.idimsmin==1) &
          call phys_add_source_geom(qdt,dtfactor,ixI^L,ixO^L,wCT,wprim,wnew,x)
@@ -428,6 +458,41 @@ contains
 
   end associate
   contains
+
+    !> TVDMU: the characteristic limiter (tvdlimit2) needs the reconstructed states of direction idims.
+    !> Since the flux updates were moved out of the reconstruction loop (commit 75fe45711), wLC, wRC and
+    !> ixC there belong to the last direction. Rebuild them for idims, exactly as in that loop.
+    subroutine tvdmu_reconstruct(idims)
+      integer, intent(in) :: idims
+      integer :: iw, ix^D
+
+      b0i=idims
+      kxCmin^D=ixImin^D; kxCmax^D=ixImax^D-kr(idims,^D);
+      kxR^L=kxC^L+kr(idims,^D);
+      do iw=1,nwflux
+       {do ix^DB=ixImin^DB,ixImax^DB\}
+          wRp(ix^D,iw)=wprim(ix^D,iw)
+          wLp(ix^D,iw)=wprim(ix^D,iw)
+       {end do\}
+        wRp(kxC^S,iw)=wprim(kxR^S,iw)
+      end do
+      hxO^L=ixO^L-kr(idims,^D);
+      if(stagger_grid) then
+        ixCmax^D=ixOmax^D+transverse_ghost_cells-transverse_ghost_cells*kr(idims,^D);
+        ixCmin^D=hxOmin^D-transverse_ghost_cells+transverse_ghost_cells*kr(idims,^D);
+      else
+        ixCmax^D=ixOmax^D; ixCmin^D=hxOmin^D;
+      end if
+      {ixCRmin^D = max(ixCmin^D - phys_wider_stencil,ixGlo^D)\}
+      {ixCRmax^D = min(ixCmax^D + phys_wider_stencil,ixGhi^D)\}
+      if (lim_old) then
+        call reconstruct_LR(ixI^L,ixCR^L,ixCR^L,idims,wprim_lim,wLC,wRC,wLp,wRp,x,dxs(idims))
+      else
+        call reconstruct_LR(ixI^L,ixCR^L,ixCR^L,idims,wprim,wLC,wRC,wLp,wRp,x,dxs(idims))
+      end if
+      call phys_modify_wLR(ixI^L,ixCR^L,qt,wLC,wRC,wLp,wRp,sCT,idims)
+      b0i=0
+    end subroutine tvdmu_reconstruct
 
     subroutine get_Riemann_flux_tvdmu()
       do iw=iwstart,nwflux
